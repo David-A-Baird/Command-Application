@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SSE Chat Client</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; padding: 1rem; }
+    #messages { border: 1px solid #ddd; height: 60vh; overflow: auto; padding: .5rem; background: #fafafa; }
+    .msg { padding: .25rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
+    .msg .meta { color: #666; font-size: .85rem; }
+    .msg.you { background: #e6ffed; }
+    .msg.other { background: #eef2ff; }
+    #controls { display:flex; gap:.5rem; margin-top:.5rem; }
+    input[type=text] { padding:.5rem; font-size:1rem; }
+    button { padding:.5rem 1rem; }
+  </style>
+</head>
+<body>
+  <h1>SSE Chat</h1>
+  <div>
+    <label>Display name: <input id="name" placeholder="Your name"></label>
+  </div>
+  <div id="messages" aria-live="polite"></div>
+  <form id="messageForm" style="display:flex; gap:.5rem; margin-top:.5rem;">
+    <input id="input" name="message" type="text" placeholder="Type a message and press Send or Enter" style="flex:1" autocomplete="off" required>
+    <button id="send" type="submit">Send</button>
+  </form>
+  <script>
+    (function () {
+      const messagesEl = document.getElementById('messages');
+      const inputEl = document.getElementById('input');
+      const sendBtn = document.getElementById('send');
+      const nameEl = document.getElementById('name');
+
+      // Try to restore stored name and id
+      nameEl.value = localStorage.getItem('sse_chat_name') || '';
+      let storedId = localStorage.getItem('sse_chat_id') || '';
+      function setStoredId(id) {
+        storedId = id;
+        if (id) localStorage.setItem('sse_chat_id', id);
+      }
+      nameEl.addEventListener('change', () => {
+        localStorage.setItem('sse_chat_name', nameEl.value);
+      });
+
+      function appendMessage(obj) {
+        const div = document.createElement('div');
+        div.className = 'msg ' + (obj.user === (nameEl.value || 'anonymous') ? 'you' : 'other');
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = (obj.user ? obj.user + ' ' : '') + (obj.time ? '(' + obj.time + ')' : '');
+        const body = document.createElement('div');
+        body.textContent = obj.text;
+        div.appendChild(meta);
+        div.appendChild(body);
+        messagesEl.appendChild(div);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+
+      // Connect to SSE with name in query so server can announce join/leave
+      function connectSSE() {
+        const user = nameEl.value && nameEl.value.trim() ? nameEl.value.trim() : 'anonymous';
+  const q = new URLSearchParams({ name: user });
+  const es = new EventSource('/events?' + q.toString());
+
+        es.addEventListener('history', (e) => {
+          try {
+            const arr = JSON.parse(e.data);
+            if (Array.isArray(arr)) arr.forEach(appendMessage);
+          } catch (err) {
+            console.warn('Invalid history payload', err);
+          }
+        });
+
+        es.addEventListener('message', (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            appendMessage(data);
+          } catch (err) {
+            appendMessage({ text: e.data, time: new Date().toISOString() });
+          }
+        });
+
+        es.addEventListener('join', (e) => {
+          try {
+            const d = JSON.parse(e.data);
+            appendNotification((d.user || 'anonymous') + ' joined');
+          } catch (err) { /* ignore */ }
+        });
+
+        es.addEventListener('leave', (e) => {
+          try {
+            const d = JSON.parse(e.data);
+            appendNotification((d.user || 'anonymous') + ' left');
+          } catch (err) { /* ignore */ }
+        });
+
+        es.addEventListener('assign', (e) => {
+          try {
+            const d = JSON.parse(e.data);
+            if (d && d.id) {
+              setStoredId(d.id);
+              console.log('Assigned id', d.id);
+            }
+          } catch (err) { }
+        });
+
+        es.addEventListener('open', () => console.log('SSE open'));
+        es.addEventListener('error', (err) => console.warn('SSE error', err));
+      }
+
+      function appendNotification(text) {
+        const div = document.createElement('div');
+        div.className = 'msg';
+        div.style.fontStyle = 'italic';
+        div.style.color = '#444';
+        div.textContent = text + ' (' + new Date().toLocaleTimeString() + ')';
+        messagesEl.appendChild(div);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+
+      // Start
+      connectSSE();
+
+      function sendMessage() {
+        const text = inputEl.value.trim();
+        if (!text) return;
+        const user = nameEl.value && nameEl.value.trim() ? nameEl.value.trim() : 'anonymous';
+  const body = { text, user, time: new Date().toISOString() };
+        fetch('/message', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }).catch((err) => console.error('Send failed', err));
+        inputEl.value = '';
+      }
+
+      // Use a proper form submit so Enter and accessibility work consistently
+      const formEl = document.getElementById('messageForm');
+      formEl.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        sendMessage();
+      });
+      // Also allow Enter in the input to submit naturally (covered by form), keep keydown handler minimal
+      inputEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { /* form will handle submit */ } });
+
+    })();
+  </script>
+</body>
+</html>
